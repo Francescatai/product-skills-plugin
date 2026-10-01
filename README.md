@@ -6,7 +6,18 @@
 - plugin：`plugins/product-skills/`，七支 skill 在 `skills/` 下，內容等於 product-skills `dist/<版本>/claude/*.zip` 解開後的檔案
 - 目前版本：見 `plugins/product-skills/.claude-plugin/plugin.json` 的 `version`
 
-## 一次性設定（claude.ai）
+## 手動上傳（目前使用的做法）
+
+帳號沒有 **Add marketplace** 時，每次發版上傳一個整包：
+
+```bash
+scripts/sync.sh ../product-skills <版本>   # 換成該版內容
+scripts/pack.sh                            # 產生 ~/Downloads/product-skills-<版本>.zip
+```
+
+claude.ai 上傳這個 ZIP（**Upload plugin**）；第一次上傳確認七支都在之後，再移除以前逐支上傳的 7 個 product-* plugin。之後升版時上傳新 ZIP、移除舊版 `product-skills`，同一時間只留一份。
+
+## 一次性設定（claude.ai，自動同步；帳號有 Add marketplace 時）
 
 1. claude.ai → **Customize > Plugins > Add > Add marketplace**，輸入 `Francescatai/product-skills-plugin`。
 2. 依提示連結 GitHub，並讓 Claude GitHub App 可以存取這個 repo（私有 repo 需要）。
