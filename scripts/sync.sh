@@ -31,6 +31,6 @@ data["version"] = version
 open(path, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 PY
 
-echo "已換成 $version："
+echo "已換成 ${version}："
 grep -m1 'version:' "$skills"/*/SKILL.md
 git -C "$root" status --short
