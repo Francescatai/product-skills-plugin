@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<!-- 由瀏覽器強制執行的連網禁令，放在 head 的第一個標籤：meta 交付的 CSP 只從它在文件裡的位置往後
+     生效，前面不留任何標籤，才代表整份頁面都在政策內。default-src 'none' 之外沒有任何覆寫，所以
+     連線、圖片、媒體、字型、frame、object、worker、manifest 全部封閉；script-src／style-src 只
+     放行本頁自己寫在檔案裡的行內程式與樣式，沒有列出任何來源，所以動態載入外部網址的寫法一樣被擋。
+     base-uri 與 form-action 不會回退到 default-src，必須各自寫明。frame-ancestors、sandbox、
+     report-uri／report-to 依 CSP 規範在 meta 交付時會被忽略，所以不寫。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>相依圖檢視器</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1b1b1a; --muted: #6a6a66; --line: #d6d6d0;
+  --ok: #4a6f8a; --bad: #b4453a; --warn: #8a6d2f; --uncovered: #9a9a94; --accent: #2f4858;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+header { padding: 14px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { margin: 0 0 4px; font-size: 17px; }
+.sub { color: var(--muted); font-size: 12px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+.controls label {
+  border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; cursor: pointer;
+  background: #fbfbf9;
+}
+.controls label:hover { background: #f0f0ec; }
+.controls input[type=file] { display: none; }
+button {
+  font: inherit; border: 1px solid var(--line); border-radius: 4px; background: #fbfbf9;
+  padding: 5px 10px; cursor: pointer; color: inherit;
+}
+button:hover:enabled { background: #f0f0ec; }
+button:disabled { opacity: .45; cursor: default; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.legend span { display: flex; align-items: center; gap: 5px; }
+.swatch { width: 26px; height: 0; border-top: 2px solid var(--ok); display: inline-block; }
+.swatch.bad { border-top: 2px dashed var(--bad); }
+.chip {
+  display: inline-block; border: 1px dashed var(--uncovered); border-radius: 3px;
+  padding: 0 5px; color: var(--uncovered);
+}
+#stats { margin-top: 10px; font-size: 12px; color: var(--muted); }
+#stats b { color: var(--ink); font-weight: 600; }
+nav {
+  padding: 8px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px;
+}
+nav button.step { border-color: transparent; background: transparent; padding: 3px 6px; }
+nav button.step:hover:enabled { background: #eeeee9; }
+nav button.step.here { font-weight: 700; }
+nav button.step.file { color: var(--accent); text-decoration: underline; }
+nav .sep { color: var(--muted); }
+main { display: flex; align-items: stretch; min-height: 60vh; }
+#canvas { flex: 1 1 60%; overflow: auto; padding: 8px; }
+#source {
+  flex: 0 0 40%; border-left: 1px solid var(--line); background: var(--panel);
+  display: flex; flex-direction: column; max-height: 82vh;
+}
+#source header { border: 0; border-bottom: 1px solid var(--line); padding: 10px 14px; }
+#source h2 { margin: 0; font-size: 14px; }
+#code { margin: 0; overflow: auto; padding: 10px 14px; font-size: 12px; }
+#code table { border-collapse: collapse; }
+#code td { padding: 0 8px 0 0; vertical-align: top; white-space: pre; font-family: ui-monospace, monospace; }
+#code td.no { color: var(--muted); text-align: right; user-select: none; }
+#code tr.flag td { background: #fdf1ef; }
+#code tr.flag td.no { color: var(--bad); font-weight: 700; }
+.note { padding: 12px 14px; color: var(--muted); font-size: 13px; }
+.note.bad { color: var(--bad); }
+g.node rect { fill: #ffffff; stroke: var(--accent); stroke-width: 1.4; }
+g.node.file rect { fill: #fbfbf9; stroke: var(--muted); }
+g.node.uncovered rect { stroke: var(--uncovered); stroke-dasharray: 4 3; }
+g.node.selected rect { stroke: var(--warn); stroke-width: 2.6; }
+g.node.drillable { cursor: pointer; }
+g.node.file { cursor: pointer; }
+g.node:hover rect { fill: #f2f6f8; }
+text.name { font-size: 13px; font-weight: 600; }
+text.meta { font-size: 11px; fill: var(--muted); }
+text.count { font-size: 10px; fill: var(--muted); }
+text.count.bad { fill: var(--bad); font-weight: 700; }
+path.edge { fill: none; stroke: var(--ok); stroke-width: 1.6; }
+path.edge.bad { stroke: var(--bad); stroke-width: 2; stroke-dasharray: 6 4; }
+@media (max-width: 900px) {
+  main { flex-direction: column; }
+  #source { flex: 1 1 auto; border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>相依圖檢視器</h1>
+  <div class="sub">唯讀。這裡只呈現 <code>boundaries.py --graph</code> 匯出的資料，不做架構判定、不是第四道關卡、也沒有門檻。原始碼不嵌在本檔案裡，要看程式時由你本機的檔案系統讀取。</div>
+  <div class="controls">
+    <label>載入相依圖 JSON<input type="file" id="graphPick" accept=".json,application/json"></label>
+    <label>指定專案目錄（可看原始碼）<input type="file" id="dirPick" webkitdirectory directory multiple></label>
+    <label>開單一檔案<input type="file" id="filePick"></label>
+    <button id="up" disabled>回到上層</button>
+    <span class="sub" id="loaded">尚未載入</span>
+  </div>
+  <div class="legend">
+    <span><i class="swatch"></i>合規相依</span>
+    <span><i class="swatch bad"></i>違規相依</span>
+    <span><i class="chip">未涵蓋</i>沒有被任何 glob 命中</span>
+    <span>方向：箭頭由依賴方指向被依賴方</span>
+  </div>
+  <div id="stats"></div>
+</header>
+<nav id="trail"></nav>
+<main>
+  <div id="canvas"><p class="note">先載入 <code>boundaries.py --rules architecture-rules.json --root . --graph</code> 的輸出。也可以把 JSON 檔直接拖進這個視窗。</p></div>
+  <section id="source">
+    <header><h2>原始碼</h2></header>
+    <div id="sourceBody"><p class="note">點選檔案節點會顯示程式碼。需要先指定專案目錄或開單一檔案；本檢視器不內嵌任何原始碼。</p></div>
+  </section>
+</main>
+<script>
+"use strict";
+
+var NODE_W = 236, NODE_H = 60, COL_GAP = 320, ROW_GAP = 96, PAD = 70;
+
+var state = {
+  graph: null,
+  modules: new Map(),
+  nodes: new Map(),
+  rolled: new Map(),
+  out: new Map(),
+  trail: [""],
+  at: 0,
+  files: new Map(),
+  lower: new Map(),
+  clashes: new Set(),
+  shapes: new Map(),
+  selected: null
+};
+
+function byId(id) { return document.getElementById(id); }
+
+function text(value) { return document.createTextNode(String(value)); }
+
+function el(name, attrs, kids) {
+  var node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  Object.keys(attrs || {}).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+  (kids || []).forEach(function (kid) { node.appendChild(kid); });
+  return node;
+}
+
+function base(id) {
+  var cut = id.lastIndexOf("/");
+  return cut < 0 ? id : id.slice(cut + 1);
+}
+
+/* Relative to what is on screen: a declared module can sit deeper than the level above it. */
+function shown(id) {
+  var at = here();
+  return at && id.indexOf(at + "/") === 0 ? id.slice(at.length + 1) : id;
+}
+
+/* ---- loading -------------------------------------------------------- */
+
+/* Every id on the graph is read as a Map key and handed to base()/shown(), which call string
+   methods on it; a number or null gets that far and throws from inside the layout. */
+function notId(value) { return typeof value !== "string"; }
+
+/* Both ends of an edge are read the same way, plus printed into the label and the tooltip. */
+function missingEnds(edge) { return !edge || notId(edge.source) || notId(edge.target); }
+
+function checkShape(data) {
+  var wanted = ["nodes", "edges", "modules", "module_roots", "module_edges"];
+  var missing = wanted.filter(function (key) { return !Array.isArray(data[key]); });
+  /* passed is what the header repeats as PASS／FAIL. Absent, it reads as falsy, and an older or
+     partial export would be reported as a failed gate run instead of as the wrong file. */
+  if (typeof data.passed !== "boolean") { missing.push("passed"); }
+  if (missing.length) {
+    throw new Error("這不像 --graph 的輸出，缺少：" + missing.join("、"));
+  }
+  /* An array of the right name says nothing about what is inside it, and loadGraph indexes all
+     five of them the moment this returns: nodes and modules by id, module_edges by both ends,
+     edges by their source. An element of the wrong shape passes every check above and then either
+     throws out of the middle of render() — the file half drawn, the reader told only that
+     something was undefined — or, worse, draws a box labelled "undefined" as if the export had
+     really named a file that way. childrenOf walks children on every drill-down and nodeLabel
+     reads layers and the two counts on every redraw, so those are checked here too. Named
+     together, the whole answer is one sentence. */
+  var broken = [];
+  if (data.nodes.some(function (n) { return !n || notId(n.id); })) { broken.push("nodes 少了 id"); }
+  if (data.edges.some(missingEnds)) { broken.push("edges 少了 source 或 target"); }
+  if (data.module_roots.some(notId)) { broken.push("module_roots 不是一串 id"); }
+  if (data.module_edges.some(missingEnds)) { broken.push("module_edges 少了 source 或 target"); }
+  if (data.modules.some(function (m) {
+    return !m || notId(m.id) || !Array.isArray(m.children) || m.children.some(notId)
+      || !Array.isArray(m.layers)
+      || typeof m.checked_files !== "number" || !Array.isArray(m.unlayered_files);
+  })) {
+    broken.push("modules 少了 id、children、layers 或檔案數量");
+  }
+  if (broken.length) {
+    throw new Error("這不像 --graph 的輸出：" + broken.join("；"));
+  }
+}
+
+/* Indexed once per graph: nodeLabel and flaggedLines would otherwise walk every edge in the
+   project on every redraw and every click. */
+function outgoing(edges) {
+  var index = new Map();
+  edges.forEach(function (edge) {
+    var found = index.get(edge.source);
+    if (found) { found.push(edge); } else { index.set(edge.source, [edge]); }
+  });
+  return index;
+}
+
+function outFrom(id) { return state.out.get(id) || []; }
+
+function loadGraph(data) {
+  checkShape(data);
+  state.graph = data;
+  state.modules = new Map(data.modules.map(function (m) { return [m.id, m]; }));
+  state.nodes = new Map(data.nodes.map(function (n) { return [n.id, n]; }));
+  state.rolled = new Map(data.module_edges.map(function (e) { return [e.source + "\u0000" + e.target, e]; }));
+  state.out = outgoing(data.edges);
+  state.trail = [""];
+  state.at = 0;
+  state.selected = null;
+  forgetFiles();  /* The directory picked for the previous graph is not this graph's project. */
+  byId("loaded").textContent = "已載入 " + data.nodes.length + " 個檔案節點";
+  showStats();
+  render();
+  showSourceNote("點選檔案節點會顯示程式碼。需要先指定專案目錄或開單一檔案；本檢視器不內嵌任何原始碼。", false);
+}
+
+function readText(file) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () { resolve(String(reader.result)); };
+    reader.onerror = function () { reject(reader.error || new Error("讀取失敗")); };
+    reader.readAsText(file);
+  });
+}
+
+function failed(message) {
+  var box = byId("canvas");
+  box.textContent = "";
+  var note = document.createElement("p");
+  note.className = "note bad";
+  note.appendChild(text(message));
+  box.appendChild(note);
+}
+
+function takeGraphFile(file) {
+  readText(file).then(function (body) {
+    try {
+      loadGraph(JSON.parse(body));
+    } catch (error) {
+      failed("讀不到相依圖：" + error.message);
+    }
+  }, function (error) { failed("讀不到相依圖：" + error.message); });
+}
+
+function forgetFiles() {
+  state.files = new Map();
+  state.lower = new Map();
+  state.clashes = new Set();
+}
+
+/* macOS and Windows keep the case a name was stored with but match without it, so a graph
+   exported as src/Utils.py can come back from the picker as src/utils.py. The exact key is what
+   is looked up first; the lowercased index is only the fallback, so two files that differ just in
+   case still reach the right one by their exact path.
+
+   On a case-sensitive filesystem src/a.py and src/A.py are two different files with one lowercased
+   key. Overwriting would leave the later one answering for both, and the reader would be shown the
+   wrong source with nothing on screen to say so. The first is kept, the collision is recorded, and
+   findFile then declines the guess for that key rather than picking one of the two. */
+function rememberFile(key, file) {
+  state.files.set(key, file);
+  var lower = key.toLowerCase();
+  if (state.lower.has(lower)) { state.clashes.add(lower); } else { state.lower.set(lower, file); }
+}
+
+function findFile(id) {
+  var exact = state.files.get(id);
+  if (exact) { return exact; }
+  var lower = id.toLowerCase();
+  return state.clashes.has(lower) ? null : (state.lower.get(lower) || null);
+}
+
+/* The graph's paths are relative to the root it was exported from, so at least one node should
+   be findable inside the folder that was picked; none at all usually means the wrong folder. */
+function matchesGraph() {
+  return state.graph.nodes.some(function (node) { return findFile(node.id); });
+}
+
+function loadedLabel(skipped) {
+  return (state.graph ? "已載入 " + state.graph.nodes.length + " 個檔案節點；" : "")
+    + "本機目錄 " + state.files.size + " 個檔案"
+    + (skipped ? "（略過 " + skipped + " 個沒有相對路徑的檔案）" : "")
+    + (state.clashes.size ? "（" + state.clashes.size + " 組路徑只差大小寫，忽略大小寫時不會去猜）" : "")
+    + (state.graph && !matchesGraph() ? "；沒有檔案對得上圖上的節點，可能選到別的目錄" : "");
+}
+
+/* Keys come from the picked folder, whose own name is not part of the graph's paths. A file the
+   browser hands over without webkitRelativePath carries no path to key by, and keying it by its
+   bare name would let two files with the same basename in different folders silently overwrite
+   each other, so those are left out and counted where the reader can see them. */
+function takeSourceDir(list) {
+  forgetFiles();
+  var skipped = 0;
+  Array.prototype.forEach.call(list, function (file) {
+    var full = file.webkitRelativePath || "";
+    var cut = full.indexOf("/");
+    if (cut < 0) { skipped += 1; return; }
+    rememberFile(full.slice(cut + 1), file);
+  });
+  byId("loaded").textContent = loadedLabel(skipped);
+  if (state.selected) { openFile(state.selected); }
+}
+
+/* ---- statistics ----------------------------------------------------- */
+
+function showStats() {
+  var g = state.graph;
+  var box = byId("stats");
+  box.textContent = "";
+  var bad = g.edges.filter(function (e) { return e.violation; }).length;
+  var parts = [
+    ["已檢查檔案", g.checked_files],
+    ["未涵蓋檔案", (g.unlayered_files || []).length],
+    ["相依邊", g.edges.length],
+    ["違規邊", bad],
+    ["規範檔 sha256", String(g.rules_sha256 || "").slice(0, 12)],
+    ["關卡結果（轉述匯出資料）", g.passed ? "PASS" : "FAIL"]
+  ];
+  parts.forEach(function (pair, index) {
+    if (index) { box.appendChild(text("　|　")); }
+    box.appendChild(text(pair[0] + "："));
+    var strong = document.createElement("b");
+    strong.appendChild(text(pair[1]));
+    box.appendChild(strong);
+  });
+}
+
+/* ---- navigation ----------------------------------------------------- */
+
+function here() { return state.trail[state.at]; }
+
+function unique(ids) { return Array.from(new Set(ids)); }
+
+/* Deduped: module_roots or a module's children can name the same id twice, and a repeat would be
+   laid out twice and drawn twice — two identical boxes stacked on one spot, both clickable, with
+   a blank row left where the first one was going to sit. */
+function childrenOf(id) {
+  if (id === "") { return unique(state.graph.module_roots); }
+  var module = state.modules.get(id);
+  return module ? unique(module.children) : [];
+}
+
+function goTo(index) {
+  state.at = index;
+  render();
+}
+
+function drillInto(id) {
+  state.trail = state.trail.slice(0, state.at + 1).concat([id]);
+  state.at += 1;
+  render();
+}
+
+/* Walking back keeps the deeper steps in the trail, so the path stays one click away. */
+function stepInto(id) {
+  var known = state.trail.indexOf(id, state.at + 1);
+  if (known === state.at + 1) { goTo(known); } else { drillInto(id); }
+}
+
+/* The opened file stays in the path after walking back up, so it is one click away again. */
+function fileStep(id) {
+  var wrap = document.createDocumentFragment();
+  var sep = document.createElement("span");
+  sep.className = "sep";
+  sep.appendChild(text("/"));
+  var step = document.createElement("button");
+  step.className = "step file";
+  step.appendChild(text(base(id)));
+  step.addEventListener("click", function () { openFile(id); });
+  wrap.appendChild(sep);
+  wrap.appendChild(step);
+  return wrap;
+}
+
+function showTrail() {
+  var nav = byId("trail");
+  nav.textContent = "";
+  state.trail.forEach(function (id, index) {
+    if (index) {
+      var sep = document.createElement("span");
+      sep.className = "sep";
+      sep.appendChild(text("/"));
+      nav.appendChild(sep);
+    }
+    var step = document.createElement("button");
+    step.className = "step" + (index === state.at ? " here" : "");
+    step.appendChild(text(index === 0 ? "專案" : base(id)));
+    step.disabled = index === state.at;
+    step.addEventListener("click", function () { goTo(index); });
+    nav.appendChild(step);
+  });
+  if (state.selected) { nav.appendChild(fileStep(state.selected)); }
+  byId("up").disabled = state.at === 0;
+}
+
+/* ---- layout --------------------------------------------------------- */
+
+function edgeBetween(source, target) {
+  return state.rolled.get(source + "\u0000" + target) || null;
+}
+
+function visibleEdges(ids) {
+  var found = [];
+  ids.forEach(function (source) {
+    ids.forEach(function (target) {
+      var edge = source === target ? null : edgeBetween(source, target);
+      if (edge) { found.push(edge); }
+    });
+  });
+  return found;
+}
+
+/* Depth-first finishing order, reversed: a pseudo-topological order that also exists for a cycle. */
+function ordered(ids, edges) {
+  /* A Set, not an object: a directory named constructor or toString would read as already
+     visited through Object.prototype, drop out of the order, and leave every box at this level
+     with an undefined column — one NaN poisons the whole SVG's width. */
+  var out = [], seen = new Set(), next = new Map();
+  ids.forEach(function (id) { next.set(id, []); });
+  edges.forEach(function (edge) { next.get(edge.source).push(edge.target); });
+  function walk(id) {
+    if (seen.has(id)) { return; }
+    seen.add(id);
+    next.get(id).forEach(walk);
+    out.push(id);
+  }
+  ids.slice().sort().forEach(walk);
+  return out.reverse();
+}
+
+/* Longest path over the edges that agree with that order; a back edge is ignored rather than
+   pushing its target one column further on every pass, which would run a cycle off the canvas. */
+function columns(ids, edges) {
+  var order = ordered(ids, edges);
+  var rank = new Map();
+  var depth = new Map();
+  order.forEach(function (id, index) { rank.set(id, index); depth.set(id, 0); });
+  order.forEach(function (id) {
+    edges.forEach(function (edge) {
+      if (edge.target === id && rank.get(edge.source) < rank.get(id)) {
+        depth.set(id, Math.max(depth.get(id), depth.get(edge.source) + 1));
+      }
+    });
+  });
+  return depth;
+}
+
+function place(ids, edges) {
+  var depth = columns(ids, edges);
+  var used = new Map();
+  var spots = new Map();
+  ids.slice().sort().forEach(function (id) {
+    var column = depth.get(id);
+    var row = used.get(column) || 0;
+    used.set(column, row + 1);
+    spots.set(id, {x: PAD + column * COL_GAP, y: PAD + row * ROW_GAP});
+  });
+  return spots;
+}
+
+/* ---- drawing -------------------------------------------------------- */
+
+function nodeLabel(id) {
+  var module = state.modules.get(id);
+  if (module) {
+    var layers = module.layers.length ? "層：" + module.layers.join("、") : "未涵蓋";
+    var unlayered = module.unlayered_files.length;
+    return [layers, "檔案 " + (module.checked_files + unlayered)
+      + "（已檢查 " + module.checked_files + "／未涵蓋 " + unlayered + "）"];
+  }
+  var node = state.nodes.get(id);
+  var out = outFrom(id);
+  var bad = out.filter(function (edge) { return edge.violation; }).length;
+  return [node && node.layer ? "層：" + node.layer : "未涵蓋",
+          "相依 " + out.length + " 條" + (bad ? "（違規 " + bad + "）" : "")];
+}
+
+function isUncovered(id) {
+  var module = state.modules.get(id);
+  if (module) { return !module.covered; }
+  var node = state.nodes.get(id);
+  return !node || !node.covered;
+}
+
+function drawNode(id, spot) {
+  var module = state.modules.get(id);
+  var lines = nodeLabel(id);
+  var classes = ["node", module ? "drillable" : "file"];
+  if (isUncovered(id)) { classes.push("uncovered"); }
+  if (id === state.selected) { classes.push("selected"); }
+  var group = el("g", {class: classes.join(" "), transform: "translate(" + spot.x + "," + spot.y + ")"}, [
+    el("rect", {width: NODE_W, height: NODE_H, rx: 6}),
+    el("text", {class: "name", x: 12, y: 22}, [text((module ? "▸ " : "") + shown(id))]),
+    el("text", {class: "meta", x: 12, y: 38}, [text(lines[0])]),
+    el("text", {class: "meta", x: 12, y: 52}, [text(lines[1])])
+  ]);
+  group.appendChild(el("title", {}, [text(id)]));
+  group.addEventListener("click", function () {
+    if (module) { stepInto(id); } else { openFile(id); }
+  });
+  return group;
+}
+
+/* {d, label}: forward edges run between the boxes, a back edge loops underneath both of them. */
+function curve(from, to) {
+  var y1 = from.y + NODE_H / 2, y2 = to.y + NODE_H / 2;
+  if (to.x > from.x) {
+    var x1 = from.x + NODE_W, x2 = to.x;
+    var reach = Math.max(60, (x2 - x1) / 2);
+    return {d: "M" + x1 + "," + y1 + "C" + (x1 + reach) + "," + y1
+               + " " + (x2 - reach) + "," + y2 + " " + x2 + "," + y2,
+            label: {x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 8}};
+  }
+  var back1 = from.x, back2 = to.x + NODE_W;
+  var drop = Math.max(y1, y2) + NODE_H / 2 + 34;
+  return {d: "M" + back1 + "," + y1 + "C" + (back1 - 50) + "," + drop
+             + " " + (back2 + 50) + "," + drop + " " + back2 + "," + y2,
+          label: {x: (back1 + back2) / 2, y: drop - 2}};
+}
+
+function drawEdge(edge, spots) {
+  var from = spots.get(edge.source), to = spots.get(edge.target);
+  var bad = Boolean(edge.violation);
+  var label = edge.count + (bad ? "（違規 " + edge.violations + "）" : "");
+  var shape = curve(from, to);
+  var group = el("g", {}, [
+    el("path", {class: "edge" + (bad ? " bad" : ""), d: shape.d,
+                "marker-end": bad ? "url(#arrow-bad)" : "url(#arrow)"}),
+    el("text", {class: "count" + (bad ? " bad" : ""), x: shape.label.x, y: shape.label.y,
+                "text-anchor": "middle"}, [text(label)])
+  ]);
+  group.appendChild(el("title", {},
+    [text(edge.source + " → " + edge.target + "：" + edge.count + " 條檔案相依邊，違規 " + edge.violations)]));
+  return group;
+}
+
+function marker(name, colour) {
+  return el("marker", {id: name, viewBox: "0 0 10 10", refX: 9, refY: 5,
+                       markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse"},
+            [el("path", {d: "M0,0 L10,5 L0,10 z", fill: colour})]);
+}
+
+function render() {
+  showTrail();
+  var box = byId("canvas");
+  box.textContent = "";
+  state.shapes = new Map();
+  var ids = childrenOf(here());
+  if (!ids.length) {
+    var note = document.createElement("p");
+    note.className = "note";
+    note.appendChild(text("這個模組底下沒有被分析到的檔案。"));
+    box.appendChild(note);
+    return;
+  }
+  var edges = visibleEdges(ids);
+  var spots = place(ids, edges);
+  var wide = 0, tall = 0;
+  spots.forEach(function (spot) {
+    wide = Math.max(wide, spot.x + NODE_W + PAD);
+    tall = Math.max(tall, spot.y + NODE_H + PAD + NODE_H);
+  });
+  var svg = el("svg", {width: wide, height: tall, viewBox: "0 0 " + wide + " " + tall}, [
+    el("defs", {}, [marker("arrow", "#4a6f8a"), marker("arrow-bad", "#b4453a")])
+  ]);
+  edges.forEach(function (edge) { svg.appendChild(drawEdge(edge, spots)); });
+  ids.forEach(function (id) {
+    var group = drawNode(id, spots.get(id));
+    state.shapes.set(id, group);  /* Kept so a change of selection need not redraw the level. */
+    svg.appendChild(group);
+  });
+  box.appendChild(svg);
+}
+
+/* ---- source --------------------------------------------------------- */
+
+function showSourceNote(message, bad) {
+  var body = byId("sourceBody");
+  body.textContent = "";
+  var note = document.createElement("p");
+  note.className = "note" + (bad ? " bad" : "");
+  note.appendChild(text(message));
+  body.appendChild(note);
+}
+
+function flaggedLines(id) {
+  var marks = new Map();
+  /* An explicit null test: line 0 is a line number the export can carry, and a truthy test reads
+     it as "no line information" and drops the edge while the header above still counts it. */
+  outFrom(id).forEach(function (edge) {
+    if (edge.line != null) {
+      marks.set(edge.line, (marks.get(edge.line) || []).concat([edge]));
+    }
+  });
+  return marks;
+}
+
+function sourceTable(body, id) {
+  var marks = flaggedLines(id);
+  var table = document.createElement("table");
+  body.split("\n").forEach(function (line, index) {
+    var number = index + 1;
+    var hits = marks.get(number) || [];
+    var row = document.createElement("tr");
+    if (hits.some(function (edge) { return edge.violation; })) { row.className = "flag"; }
+    var no = document.createElement("td");
+    no.className = "no";
+    no.appendChild(text(number));
+    var code = document.createElement("td");
+    code.appendChild(text(line));
+    if (hits.length) {
+      code.appendChild(text("    ← " + hits.map(function (edge) {
+        return (edge.violation ? "違規：" : "") + edge.target;
+      }).join("、")));
+    }
+    row.appendChild(no);
+    row.appendChild(code);
+    table.appendChild(row);
+  });
+  var pre = document.createElement("div");
+  pre.id = "code";
+  pre.appendChild(table);
+  return pre;
+}
+
+function showSource(id, body) {
+  var host = byId("sourceBody");
+  host.textContent = "";
+  var head = document.createElement("p");
+  head.className = "note";
+  head.appendChild(text(id + "（由本機檔案系統讀入，未存入本檔案）"));
+  host.appendChild(head);
+  host.appendChild(sourceTable(body, id));
+}
+
+/* Only an outline moves, so the two boxes involved are restyled where they stand; redrawing would
+   re-run the whole level's topological layout to change one CSS class. */
+function markSelected(id) {
+  var previous = state.shapes.get(state.selected);
+  if (previous) { previous.classList.remove("selected"); }
+  state.selected = id;
+  var current = state.shapes.get(id);
+  if (current) { current.classList.add("selected"); }
+  showTrail();
+}
+
+/* Why a node has no source to show: not picked yet, or picked twice under one lowercased key. */
+function missingNote(id) {
+  if (state.clashes.has(id.toLowerCase())) {
+    return "本機目錄裡有多個只差大小寫的 " + id + "，無法確定是哪一個，所以不猜。"
+      + "用「開單一檔案」指定這個節點對應的檔案。";
+  }
+  return "本機還沒有 " + id + "。用「指定專案目錄」選匯出這份圖的專案根目錄，或用「開單一檔案」選這個檔案；"
+    + "原始碼不會被寫進本檢視器。";
+}
+
+function openFile(id) {
+  markSelected(id);
+  var file = findFile(id);
+  if (!file) {
+    showSourceNote(missingNote(id), true);
+    return;
+  }
+  /* Reads finish in whatever order the disk answers; a slow one that lost the race to a later
+     click must not paint over the file that is on screen now. */
+  readText(file).then(function (body) {
+    if (state.selected === id) { showSource(id, body); }
+  }, function (error) {
+    if (state.selected === id) { showSourceNote("讀不到 " + id + "：" + error.message, true); }
+  });
+}
+
+/* ---- wiring --------------------------------------------------------- */
+
+byId("graphPick").addEventListener("change", function (event) {
+  if (event.target.files[0]) { takeGraphFile(event.target.files[0]); }
+});
+
+byId("dirPick").addEventListener("change", function (event) {
+  if (event.target.files.length) { takeSourceDir(event.target.files); }
+});
+
+byId("filePick").addEventListener("change", function (event) {
+  var file = event.target.files[0];
+  if (!file) { return; }
+  if (!state.selected) {
+    showSourceNote("先點選一個檔案節點，再用這個按鈕指定它在本機的位置。", true);
+    return;
+  }
+  rememberFile(state.selected, file);
+  openFile(state.selected);
+});
+
+byId("up").addEventListener("click", function () {
+  if (state.at > 0) { goTo(state.at - 1); }
+});
+
+document.addEventListener("dragover", function (event) { event.preventDefault(); });
+document.addEventListener("drop", function (event) {
+  event.preventDefault();
+  var file = event.dataTransfer && event.dataTransfer.files[0];
+  if (file) { takeGraphFile(file); }
+});
+</script>
+</body>
+</html>

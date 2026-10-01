@@ -1,0 +1,14 @@
+{
+  "layers": {
+    "domain": ["src/domain/*"],
+    "use_cases": ["src/use_cases/*"],
+    "infrastructure": ["src/infrastructure/*"],
+    "ui": ["src/ui/*"]
+  },
+  "modules": ["src/domain", "src/use_cases", "src/infrastructure", "src/ui"],
+  "allow": {
+    "use_cases": ["domain"],
+    "infrastructure": ["domain", "use_cases"],
+    "ui": ["use_cases", "domain"]
+  }
+}

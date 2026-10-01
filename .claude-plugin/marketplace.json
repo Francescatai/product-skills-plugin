@@ -1,0 +1,14 @@
+{
+  "name": "product-skills",
+  "description": "Francescatai/product-skills 的發布用 marketplace，只放已合併到 main 的版本",
+  "owner": {
+    "name": "Francescatai"
+  },
+  "plugins": [
+    {
+      "name": "product-skills",
+      "source": "./plugins/product-skills",
+      "description": "產品開發七支 skill：explore、change、implement、guard、clean、harden、verify"
+    }
+  ]
+}
