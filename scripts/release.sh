@@ -20,7 +20,7 @@ src=${1:?用法：scripts/release.sh [--dry-run] <product-skills 路徑> <版本
 version=${2:?需要版本，例如 0.2.15}
 fail() { echo "錯誤：$*" >&2; exit 1; }
 
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "版本格式要是 x.y.z：$version"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "版本格式要是 x.y.z：${version}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 plugin="$root/plugins/product-skills"
 skills="$plugin/skills"
@@ -33,7 +33,7 @@ zipname="product-skills-${version}.zip"
 [ -z "$(git -C "$root" status --porcelain)" ] || fail "工作樹不乾淨，先 commit 或 stash"
 current=$(git -C "$root" rev-parse --abbrev-ref HEAD)
 if [ "$current" != main ]; then
-  [ "$dry" = 1 ] && echo "警告：目前在 $current，不是 main（--dry-run 才允許）" >&2 || fail "要在 main 上發版，目前在 $current"
+  [ "$dry" = 1 ] && echo "警告：目前在 ${current}，不是 main（--dry-run 才允許）" >&2 || fail "要在 main 上發版，目前在 ${current}"
 fi
 git -C "$root" show-ref --verify --quiet "refs/heads/$branch" && fail "本機已有分支 $branch"
 if [ "$dry" = 0 ]; then
@@ -45,7 +45,7 @@ fi
 git -C "$src" fetch -q origin main
 src_commit=$(git -C "$src" rev-parse origin/main)
 registry_version=$(git -C "$src" show origin/main:skill-registry.json | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")
-[ "$registry_version" = "$version" ] || fail "product-skills origin/main 的版本是 $registry_version，不是 $version（還沒合併，或版本打錯）"
+[ "$registry_version" = "$version" ] || fail "product-skills origin/main 的版本是 ${registry_version}，不是 ${version}（還沒合併，或版本打錯）"
 
 # --- 2. 匯出 origin/main、打包、換進 skills/ ------------------------------
 tmp=$(mktemp -d)
