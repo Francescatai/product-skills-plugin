@@ -86,7 +86,7 @@ git -C "$root" checkout -q -b "$branch"
 git -C "$root" add -A plugins releases
 git -C "$root" commit -q -m "release: product-skills $version" -m "來源：Francescatai/product-skills origin/main $src_commit"
 git -C "$root" push -u origin "$branch"
-body="product-skills $version（來源 commit \`$src_commit\`）。
+body="product-skills ${version}（來源 commit \`${src_commit}\`）。
 
 - \`plugins/product-skills/skills/\` 由 product-skills \`origin/main\` 匯出後以 \`suite.py package\` 重打包取代
 - \`plugin.json\` version → $version
