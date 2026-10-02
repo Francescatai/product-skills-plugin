@@ -62,15 +62,15 @@ rollback() {
   local rc=$?
   rm -rf "$tmp"
   if [ "$rc" -ne 0 ] && [ "$needs_rollback" = 1 ]; then
-    echo "失敗（結束碼 $rc），回滾：" >&2
+    echo "失敗（結束碼 ${rc}），回滾：" >&2
     git -C "$root" reset -q HEAD -- plugins releases 2>/dev/null || true
     git -C "$root" checkout -q -- plugins 2>/dev/null || true
     git -C "$root" clean -qfd plugins releases 2>/dev/null || true
     echo "  - 已還原 plugins/（git checkout -- plugins）" >&2
-    echo "  - 已清除 plugins/ 與 releases/ 下未追蹤的檔案（含 releases/$version/）" >&2
+    echo "  - 已清除 plugins/ 與 releases/ 下未追蹤的檔案（含 releases/${version}/）" >&2
     if [ "$created_branch" = 1 ]; then
       git -C "$root" checkout -q "$current" 2>/dev/null && git -C "$root" branch -q -D "$branch" 2>/dev/null \
-        && echo "  - 已刪除尚未 commit 的分支 $branch，回到 $current" >&2
+        && echo "  - 已刪除尚未 commit 的分支 ${branch}，回到 ${current}" >&2
     fi
     echo "  工作樹狀態：$(git -C "$root" status --porcelain | wc -l | tr -d ' ') 個變更" >&2
   fi
