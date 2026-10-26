@@ -1,8 +1,8 @@
 ---
 name: product-change
-description: 將對話、原型、issue 或規格整理為可驗證的變更約定與接受案例，必要時拆成具依賴與就緒條件的 tickets；不負責實作。
+description: 將對話、原型、issue 或規格整理為可驗證的變更約定與接受案例，必要時拆成具依賴與就緒條件的 tickets；適用於把討論結論整理成這次要做什麼、不做什麼、怎樣算做完，或定義某個改動要怎麼驗收。不負責實作。
 metadata:
-  version: "0.2.15"
+  version: "0.2.16"
 ---
 # 整理變更
 
@@ -18,7 +18,7 @@ metadata:
 
 文件位置沿用 repo 慣例；沒有慣例而需要落檔時使用 docs/changes/<change-slug>/change.md，多票另放 tickets/。只要求分析時不寫檔；沒有外部發布授權就只交付本地內容，不建立／關閉 tracker issue。
 
-需要落檔時可用 [變更模板](assets/change.md)，拆成多票時每票可用 [票模板](assets/ticket.md)；模板不是必填表單，省略不適用項目。
+需要落檔時可用 [變更模板](assets/change.md)，拆成多票時每票可用 [票模板](assets/ticket.md)；模板不是必填表單，省略不適用項目。落檔後用 [check_change.py](assets/check_change.py) 檢查必備段落是否齊全；它只查有沒有，不判斷內容對不對。
 
 ## 中文寫作規則
 
@@ -30,4 +30,4 @@ metadata:
 4. 不要在中文句子裡夾英文的形容詞、動詞或連接詞。
 5. 先用白話說結論，再說細節。細節不因為要白話而刪掉：條件、例外、數字、來源與未知事項全部保留。
 
-版本：0.2.15
+版本：0.2.16
