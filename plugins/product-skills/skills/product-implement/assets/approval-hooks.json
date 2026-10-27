@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "*",
+      "hooks": [{
+        "type": "command",
+        "command": "/usr/bin/python3 -I /opt/product-skills/product-implement/assets/approval_gate.py hook --policy /path/to/operator/.product-control/policy.json --store /path/to/controller/receipts --task task-105",
+        "timeout": 30
+      }]
+    }]
+  }
+}
