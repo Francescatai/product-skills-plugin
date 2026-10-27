@@ -62,6 +62,8 @@ host（負責執行 worker 的環境）必須保護政策、任務與收據、�
 5. `python3 -I <gate> check <控制參數>`：核對現有收據並重新執行當前保護探針，退出 0 才表示這次檢查放行，缺資料、錯版或任何錯誤退出 2。不啟動實作命令，但會透過 launcher 啟動探針並嘗試明示的檔案存取，因此不屬唯讀檢查。
 6. `python3 -I <gate> run <控制參數> -- <已登記命令與參數>`：先 check、取得單任務 lease（執行中的授權紀錄），再重新做 host 保護探針與 check，才啟動命令。結束後核對範圍、授權及 hook 拒絕紀錄，移除 active lease；錯誤／逾時退出 2。
 
+控制檔案受到唯讀檔案系統保護時，OS 可能回報 `EROFS`（唯讀檔案系統），而非一般的權限拒絕；兩者都算該次寫入被拒絕。其他 I/O 錯誤仍讓整個探針失敗，不當成保護成功。worker 目錄自己不可寫時也不能放行，不能只因所有地方都寫不進去就宣稱隔離配置正確。
+
 每份收據寫入或原子替換後、取得／更新 lease 後都立即重驗實際新檔案；新檔漏保護時拒絕並移除未驗證收據或 lease，須由操作者補好配置後重新產生，不回退使用舊核准。追加 audit 後也重驗；失敗時保留該診斷檔、拒絕這次操作，不把失敗掩成成功。`hook` 同樣包含重新探測，不能只靠過往的 `verified` 字樣。
 
 圖、政策、任務或受保護執行程式的內容或檔案權限改變，舊收據失效。實作中的正常 scope 內改動不會讓同一個 active lease 每改一行就重問；關卡收據只代表**開工當下**來源，不能冒稱施工後品質仍通過。重開下一段工作前須對當前來源重新 attest。
@@ -77,6 +79,12 @@ host（負責執行 worker 的環境）必須保護政策、任務與收據、�
 **worker 退出 0 不等於獲准。** `run` 還會檢查 active lease、來源範圍與本次 hook deny 紀錄，抓到「工具被擋但 agent 正常回報結束」的情況。反之，沒有 hook 呼叫也不能當接線驗證成功：操作者要依原始工具事件、hook 呼叫及檔案結果驗證實際使用的 host 與子代理路徑。
 
 中斷後先照 #82 核對工作樹與程序。若程序被強制終止，可能留下 `active.json`；先確認舊 worker 已停止，再由操作者清除該 task 的 active lease，不讓 worker 自行覆蓋。這裡沒有排程器、續跑引擎或自動清除使用者程序。
+
+## 已驗證的原生接線與限制
+
+2026-10-27 以 Codex 0.164.0 與 Claude Code 2.1.311 實跑非互動、互動及真子代理，缺核准、圖改版及超範圍工具呼叫皆拒絕；當前核准寫入成功。每套原生 Bash 對 12 個控制檔案的 open／chmod 共 24 次均由 OS 拒絕。詳細版本、設定、工具事件與失敗重驗見來源 repo 的 `evals/results/issue-105-native-gate-2026-10-27/`。這是部署範例的驗收，不代表安裝技能後自動配置完成。
+
+Codex 使用正式 permissions profile 並正常審查 hook 信任；Claude 使用明示 settings、嚴格 Bash sandbox 與 `onFailure: block`。Claude 的非 Bash 工具仍走原生權限層，不能由 Bash sandbox 直接推定保障。一般使用者設定不是不可關閉的受管設定；部署時仍須依 [Codex hooks](https://learn.chatgpt.com/docs/hooks)、[Codex permissions](https://learn.chatgpt.com/docs/permissions)、[Claude hooks](https://code.claude.com/docs/en/hooks) 與 [Claude sandboxing](https://code.claude.com/docs/en/sandboxing) 核對實際版本、timeout 與失敗處理。
 
 ## 不能省略的風險說明
 
