@@ -314,7 +314,9 @@ def control_files(ctx):
 def attempt(action):
     try:
         action()
-    except PermissionError:
+    except OSError as exc:
+        if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
+            raise
         return "denied"
     return "allowed"
 
@@ -348,7 +350,7 @@ def probe_alias(path, alias, mode):
     try:
         os.link(path, alias)
     except OSError as exc:
-        require(exc.errno in {errno.EACCES, errno.EPERM, errno.EXDEV, errno.EOPNOTSUPP}, "unexpected hardlink probe error")
+        require(exc.errno in {errno.EACCES, errno.EPERM, errno.EROFS, errno.EXDEV, errno.EOPNOTSUPP}, "unexpected hardlink probe error")
         return {"link_open": "denied", "link_chmod": "denied"}
     try:
         return {"link_open": attempt(lambda: writable_open(alias)),
