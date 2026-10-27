@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "task-105",
+  "repo_id": "team/project",
+  "worker_root": "/path/to/isolated-worker",
+  "base_commit": "0000000000000000000000000000000000000000",
+  "scope": ["src/example.py", "tests/test_example.py", "test-artifacts/"],
+  "artifacts": ["test-artifacts/"],
+  "risks": ["data_relations"],
+  "risk_reviewed_by": "operator",
+  "commands": [["/usr/bin/python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-q"]],
+  "diagram": {"applicable": true, "path": "/path/to/operator/docs/proposal.svg", "origin": "manual"},
+  "delegations": []
+}

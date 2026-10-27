@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "human_risks": [
+    "data_relations",
+    "foreign_keys",
+    "irreversible_data",
+    "authorization_security",
+    "public_contract",
+    "external_dependency",
+    "long_term_architecture"
+  ],
+  "timeout_seconds": 300,
+  "launcher": [
+    "/usr/local/bin/reviewed-worker-sandbox",
+    "--root",
+    "{worker_root}",
+    "--",
+    "{command}"
+  ],
+  "protected_files": [
+    "/path/to/operator/host-policy.toml",
+    "/path/to/operator/hooks.json",
+    "/usr/local/bin/reviewed-worker-sandbox",
+    "/opt/product-skills/product-guard/assets/boundaries.py",
+    "/path/to/operator/architecture-rules.json"
+  ],
+  "gates": [
+    {
+      "name": "unit",
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-q"
+      ]
+    }
+  ],
+  "graph_command": [
+    "/usr/bin/python3",
+    "-I",
+    "/opt/product-skills/product-guard/assets/boundaries.py",
+    "--rules",
+    "/path/to/operator/architecture-rules.json",
+    "--root",
+    ".",
+    "--graph"
+  ]
+}
