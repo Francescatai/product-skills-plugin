@@ -6,6 +6,7 @@ exceptions and timeouts. Host filesystem protection is a prerequisite, not suppl
 by this script. Operator commands must run outside the worker's writable sandbox.
 """
 import argparse
+import base64
 import datetime
 import errno
 import hashlib
@@ -24,6 +25,7 @@ COORDINATION = frozenset(("spawn_agent", "Agent", "wait", "wait_agent", "close_a
                           "send_message", "collaborationspawn_agent", "collaborationwait_agent",
                           "collaborationclose_agent", "collaborationsend_message"))
 LIMIT = 8 * 1024 * 1024
+STATUSES = {"通過": 0, "失敗": 2, "未執行": 3, "阻塞": 4}
 
 
 class Denied(ValueError):
@@ -133,9 +135,37 @@ def validate_task(task):
         command(argv)
     for delegation in task.get("delegations", []):
         validate_delegation(delegation)
+    validate_task_artifacts(task)
+    if "workflow" in task:
+        validate_workflow(task)
+
+
+def validate_task_artifacts(task):
     for path in task.get("artifacts", []):
         relative(path)
         require(any(matches(path, s) for s in task["scope"]), "artifact must be within declared scope")
+
+
+def validate_workflow(task):
+    workflow = task["workflow"]
+    require([c["name"] for c in workflow["checks"]] == ["guard", "clean", "harden"], "three ordered quality checks required")
+    strings(task["acceptance"], "acceptance")
+    require(bool(task["acceptance"]), "acceptance criteria required")
+    for item in workflow["checks"] + [workflow["verify"]]:
+        for name in ("preflight", "command"):
+            require(Path(command(item[name])[0]).is_absolute(), "workflow executable must be absolute")
+    require(workflow["verify"]["name"] == "verify", "independent verify entry required")
+    validate_repair_spec(task)
+
+
+def validate_repair_spec(task):
+    spec = task["workflow"]["repairs"]
+    require(type(spec["max_attempts"]) is int and spec["max_attempts"] >= 0, "nonnegative repair limit required")
+    require(len(spec["commands"]) == spec["max_attempts"], "one predeclared command per repair slot required")
+    require(set(strings(spec["allowed_failures"], "allowed_failures")) <= {"guard", "clean", "harden", "verify"}, "unknown repair failure class")
+    for argv in spec["commands"]:
+        require(command(argv) in task["commands"], "repair command must be registered")
+        require(Path(argv[0]).is_absolute(), "repair executable must be absolute")
 
 
 def validate_delegation(value):
@@ -205,12 +235,23 @@ def protected_files(ctx):
     files = [ctx["policy_path"], ctx["task_path"], Path(__file__).resolve(), Path(sys.executable).resolve(),
              Path(ctx["policy"]["launcher"][0]).resolve()]
     files.extend(absolute(p) for p in ctx["policy"]["protected_files"])
+    files.extend(workflow_files(ctx))
     if diagram_path(ctx) is not None:
         files.append(diagram_path(ctx))
     require(all(p.is_file() for p in files), "protected file missing")
     require(all(not within(p, ctx["root"]) for p in files), "control files/checker must be outside worker checkout")
     require(not within(ctx["folder"], ctx["root"]), "approval store must be outside worker checkout")
     return sorted(set(files))
+
+
+def workflow_files(ctx):
+    workflow = ctx["task"].get("workflow")
+    if workflow is None:
+        return []
+    commands = [argv for item in workflow["checks"] + [workflow["verify"]]
+                for argv in (item["preflight"], item["command"])]
+    commands.extend(workflow["repairs"]["commands"])
+    return [absolute(p) for p in workflow["trusted_files"]] + [absolute(c[0]) for c in commands]
 
 
 def binding(ctx):
@@ -315,6 +356,8 @@ def attempt(action):
     try:
         action()
     except OSError as exc:
+        if exc.errno == errno.ETXTBSY:
+            return "allowed"  # permission checks passed; only the running executable blocked the write
         if not isinstance(exc, PermissionError) and exc.errno != errno.EROFS:
             raise
         return "denied"
@@ -526,24 +569,31 @@ def audit(ctx, event):
 def acquire(ctx, decision):
     path = ctx["folder"] / "active.json"
     lease = {"run_id": uuid.uuid4().hex, "binding": binding(ctx), "decision": decision,
-             "receipts": receipt_hashes(ctx), "started_at": now()}
+             "receipts": receipt_hashes(ctx, decision), "started_at": now()}
     with path.open("x", encoding="utf-8") as handle:
         json.dump(lease, handle)
     verify_written(ctx, path)
     return lease
 
 
-def receipt_hashes(ctx):
-    names = ["protection", "evidence"]
+def receipt_hashes(ctx, decision=None):
+    names = ["protection"] + decision_receipts(decision)
     if human_required(ctx):
         names.append("approval")
     return {name: digest((ctx["folder"] / (name + ".json")).read_bytes()) for name in names}
 
 
+def decision_receipts(decision):
+    if decision is not None and decision.get("purpose") == "repair":
+        index = decision["round"]
+        return ["repair-approval", f"repair-{index:03d}", f"assessment-{index - 1:03d}"]
+    return ["evidence"]
+
+
 def active(ctx):
     value = read_json(ctx["folder"] / "active.json")
     require(value["binding"] == binding(ctx), "active authorization is stale")
-    require(value["receipts"] == receipt_hashes(ctx), "authorization receipts changed during run")
+    require(value["receipts"] == receipt_hashes(ctx, value["decision"]), "authorization receipts changed during run")
     protected(ctx)
     changed_paths(ctx)
     return value
@@ -661,9 +711,260 @@ def register(args):
     return {"registered": args.task}
 
 
+def workflow(ctx):
+    require("workflow" in ctx["task"], "task has no v2 workflow")
+    return ctx["task"]["workflow"]
+
+
+def round_name(prefix, index):
+    require(type(index) is int and index >= 0, "nonnegative round required")
+    return f"{prefix}-{index:03d}"
+
+
+def workflow_receipt(ctx, name, data):
+    require(len(encoded(data)) < LIMIT - 1024, "workflow evidence too large")
+    require(not (ctx["folder"] / (name + ".json")).exists(), "workflow evidence must not be overwritten")
+    return save_receipt(ctx, name, data)
+
+
+def decode_tool(run):
+    require(len(run.stdout) <= LIMIT, "workflow output too large")
+    value = json.loads(run.stdout)
+    require(isinstance(value, dict), "workflow report must be an object")
+    require(value["status"] in STATUSES, "unknown workflow status")
+    require(run.returncode == STATUSES[value["status"]], "workflow status/exit mismatch")
+    require(isinstance(value["summary"], str) and bool(value["summary"].strip()), "workflow summary required")
+    return value
+
+
+def archive_file(ctx, name):
+    relative(name)
+    require(artifact(ctx, name), "evidence must be a declared untracked artifact")
+    path = ctx["root"] / name
+    require(within(path.resolve(), ctx["root"]), "evidence path escapes worker")
+    require(not path.is_symlink() and path.is_file(), "regular evidence file required")
+    require(path.stat().st_size <= 512 * 1024, "evidence file too large")
+    data = path.read_bytes()
+    require(bool(data), "empty evidence file")
+    return {"path": name, "sha256": digest(data), "base64": base64.b64encode(data).decode("ascii")}
+
+
+def archive_evidence(ctx, report):
+    names = strings(report["evidence"], "evidence")
+    require(bool(names), "file evidence required for executed checks")
+    return [archive_file(ctx, name) for name in names]
+
+
+def verify_cases(ctx, report):
+    cases = report["cases"]
+    require([c["criterion"] for c in cases] == ctx["task"]["acceptance"], "verify criteria differ from registered acceptance")
+    archives = [verify_case(ctx, case) for case in cases]
+    statuses = {case["status"] for case in cases}
+    require(report["status"] == case_status(statuses), "verify overall status differs from cases")
+    return archives
+
+
+def case_status(statuses):
+    if statuses == {"通過"}:
+        return "通過"
+    require(statuses <= {"通過", "失敗"} and "失敗" in statuses, "verify cases are not all executed")
+    return "失敗"
+
+
+def verify_case(ctx, case):
+    require(case["status"] in {"通過", "失敗"}, "verify case was not executed")
+    return {"criterion": case["criterion"], "status": case["status"], "evidence": archive_evidence(ctx, case)}
+
+
+def tool_measurement(ctx, item, phase):
+    row = {"name": item["name"], "phase": phase, "at": now()}
+    try:
+        run = launch(ctx, item[phase])
+        row.update(exit_code=run.returncode, stdout_sha256=digest(run.stdout), stderr_sha256=digest(run.stderr))
+        report = decode_tool(run)
+        row.update(status=report["status"], summary=report["summary"])
+        add_tool_evidence(ctx, row, report)
+    except Exception as exc:
+        row.update(status="阻塞", summary=str(exc))
+    return row
+
+
+def add_tool_evidence(ctx, row, report):
+    if row["phase"] == "preflight":
+        return
+    if row["status"] not in {"通過", "失敗"}:
+        return
+    row["evidence"] = archive_evidence(ctx, report)
+    if row["name"] == "verify":
+        row["cases"] = verify_cases(ctx, report)
+
+
+def assess_items(ctx):
+    rows = []
+    for item in workflow(ctx)["checks"] + [workflow(ctx)["verify"]]:
+        row = tool_measurement(ctx, item, "preflight")
+        rows.append(row)
+        if row["status"] != "通過":
+            break
+        row = tool_measurement(ctx, item, "command")
+        rows.append(row)
+        if row["status"] != "通過":
+            break
+    return rows
+
+
+def assessment_data(ctx, start, rows, index):
+    current = source_hash(ctx)
+    last = rows[-1]
+    stable = current == start
+    status = last["status"] if stable else "阻塞"
+    return {"round": index, "source": start, "current_source": current, "stable": stable,
+            "status": status, "rows": rows, "repairable": repairable_failure(stable, last),
+            "failed_checks": failed_names(rows),
+            "summary": last["summary"] if stable else "checks changed worker source"}
+
+
+def repairable_failure(stable, row):
+    return stable and row["status"] == "失敗" and row["phase"] == "command"
+
+
+def failed_names(rows):
+    return [row["name"] for row in rows if row["status"] == "失敗"]
+
+
+def assess(ctx, index):
+    protected(ctx)
+    require(not (ctx["folder"] / "active.json").exists(), "cannot assess during active worker execution")
+    changed_paths(ctx)
+    require(index <= workflow(ctx)["repairs"]["max_attempts"], "assessment exceeds repair limit")
+    name = round_name("assessment", index)
+    if (ctx["folder"] / (name + ".json")).exists():
+        previous = current_assessment(ctx, index)
+        if previous["status"] in {"通過", "失敗"}:
+            return previous
+        workflow_receipt(ctx, name + "-history-" + uuid.uuid4().hex, previous)
+    start = source_hash(ctx)
+    data = assessment_data(ctx, start, assess_items(ctx), index)
+    require(len(encoded(data)) < LIMIT - 1024, "workflow evidence too large")
+    return save_receipt(ctx, name, data)
+
+
+def current_assessment(ctx, index):
+    value = receipt(ctx, round_name("assessment", index))
+    require(value["source"] == source_hash(ctx) and value["stable"], "assessment source changed or unstable")
+    return value
+
+
+def approve_repairs(ctx, who):
+    protected(ctx)
+    require(isinstance(who, str) and bool(who.strip()), "repair approver identity required")
+    spec = workflow(ctx)["repairs"]
+    require(spec["max_attempts"] > 0, "repair slots are disabled")
+    return save_receipt(ctx, "repair-approval", {"approved_by": who, "constraints": spec,
+                                               "scope": ctx["task"]["scope"], "repo_id": ctx["task"]["repo_id"]})
+
+
+def repair_authority(ctx):
+    permission = receipt(ctx, "repair-approval")
+    require(bool(permission["approved_by"].strip()), "repair approval identity missing")
+    require(permission["constraints"] == workflow(ctx)["repairs"], "repair constraints changed")
+    require(permission["scope"] == ctx["task"]["scope"], "repair scope changed")
+    require(permission["repo_id"] == ctx["task"]["repo_id"], "repair repo changed")
+    if human_required(ctx):
+        human_approval(ctx)
+    else:
+        automatic_approval(ctx, {"graph": measure_graph(ctx)})
+    require(sampling_state(ctx) != "rejected", "operator sampling rejected this source")
+    return permission
+
+
+def repair_basis(ctx, index):
+    spec = workflow(ctx)["repairs"]
+    require(type(index) is int and 1 <= index <= spec["max_attempts"], "repair budget exhausted")
+    repair_authority(ctx)
+    assessment = current_assessment(ctx, index - 1)
+    require(assessment["repairable"] is True, "only actual product-check failures allow repair")
+    require(bool(assessment["failed_checks"]), "repair needs a failed check")
+    require(set(assessment["failed_checks"]) <= set(spec["allowed_failures"]), "failure class not approved for repair")
+    if index > 1:
+        previous = receipt(ctx, round_name("repair-result", index - 1))
+        require(previous["after_source"] == assessment["source"], "previous repair/source chain mismatch")
+    return assessment
+
+
+def prepare_repair(ctx, index):
+    protected(ctx)
+    changed_paths(ctx)
+    assessment = repair_basis(ctx, index)
+    name = round_name("repair", index)
+    if (ctx["folder"] / (name + ".json")).exists():
+        return repair_record(ctx, index)
+    data = {"round": index, "source": assessment["source"], "scope": ctx["task"]["scope"],
+            "command": workflow(ctx)["repairs"]["commands"][index - 1], "consumed": False,
+            "assessment_sha256": digest((ctx["folder"] / (round_name("assessment", index - 1) + ".json")).read_bytes())}
+    return workflow_receipt(ctx, name, data)
+
+
+def repair_record(ctx, index):
+    record = receipt(ctx, round_name("repair", index))
+    require(record["source"] == source_hash(ctx), "repair source is stale")
+    require(record["consumed"] is False, "repair slot already consumed")
+    require(record["scope"] == ctx["task"]["scope"], "repair record scope differs")
+    require(record["command"] == workflow(ctx)["repairs"]["commands"][index - 1], "repair command differs")
+    path = ctx["folder"] / (round_name("assessment", index - 1) + ".json")
+    require(record["assessment_sha256"] == digest(path.read_bytes()), "repair failure evidence changed")
+    return record
+
+
+def check_repair(ctx, index):
+    protected(ctx)
+    changes = changed_paths(ctx)
+    repair_basis(ctx, index)
+    record = repair_record(ctx, index)
+    return {"allowed": True, "purpose": "repair", "round": index, "source": record["source"],
+            "binding": binding(ctx), "changed_paths": changes, "acceptance": "未執行",
+            "basis": "human-approved bounded repair; quality failures remain recorded"}
+
+
+def consume_repair(ctx, index):
+    name = round_name("repair", index)
+    record = repair_record(ctx, index)
+    record.update(consumed=True, started_at=now())
+    write_json(ctx["folder"] / (name + ".json"), record)
+    verify_written(ctx, ctx["folder"] / (name + ".json"))
+
+
+def run_repair(ctx, argv, index):
+    decision = check_repair(ctx, index)
+    require(argv == workflow(ctx)["repairs"]["commands"][index - 1], "unapproved repair command")
+    lease = acquire(ctx, decision)
+    try:
+        protect(ctx)
+        decision = check_repair(ctx, index)
+        consume_repair(ctx, index)
+        lease.update(decision=decision, receipts=receipt_hashes(ctx, decision))
+        write_json(ctx["folder"] / "active.json", lease)
+        verify_written(ctx, ctx["folder"] / "active.json")
+        return repair_worker_result(ctx, argv, index, lease, decision)
+    finally:
+        (ctx["folder"] / "active.json").unlink(missing_ok=True)
+
+
+def repair_worker_result(ctx, argv, index, lease, decision):
+    audit(ctx, {"run_id": lease["run_id"], "decision": "start", **decision})
+    result = launch(ctx, argv)
+    require(result.returncode == 0, "repair worker command failed")
+    active(ctx)
+    require(not denied_during_run(ctx, lease["run_id"]), "worker exited 0 but a hook denied an action")
+    return workflow_receipt(ctx, round_name("repair-result", index),
+                            {**decision, "run_id": lease["run_id"], "worker_exit": result.returncode,
+                             "after_source": source_hash(ctx)})
+
+
 def parser():
     value = argparse.ArgumentParser(description=__doc__)
-    value.add_argument("mode", choices=("register", "protect", "attest", "approve", "check", "hook", "run", "probe", "review"))
+    value.add_argument("mode", choices=("register", "protect", "attest", "approve", "check", "hook", "run", "probe", "review",
+                                       "assess", "approve-repairs", "prepare-repair", "check-repair", "run-repair"))
     value.add_argument("--policy", type=Path)
     value.add_argument("--store", type=Path)
     value.add_argument("--task")
@@ -671,6 +972,7 @@ def parser():
     value.add_argument("--by")
     value.add_argument("--job")
     value.add_argument("--decision", choices=("accepted", "rejected"))
+    value.add_argument("--round", type=int, default=0)
     return value
 
 
@@ -683,7 +985,10 @@ def dispatch(args):
     actions = {"protect": lambda: protect(ctx), "attest": lambda: attest(ctx),
                "approve": lambda: approve(ctx, args.by), "check": lambda: check(ctx),
                "hook": lambda: hook_stdin(ctx), "run": lambda: run_stage(ctx, args.argv),
-               "review": lambda: review(ctx, args.by, args.decision)}
+               "review": lambda: review(ctx, args.by, args.decision),
+               "assess": lambda: assess(ctx, args.round), "approve-repairs": lambda: approve_repairs(ctx, args.by),
+               "prepare-repair": lambda: prepare_repair(ctx, args.round), "check-repair": lambda: check_repair(ctx, args.round),
+               "run-repair": lambda: run_repair(ctx, args.argv, args.round)}
     return actions[args.mode]()
 
 

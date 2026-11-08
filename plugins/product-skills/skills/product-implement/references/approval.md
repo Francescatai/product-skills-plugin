@@ -68,6 +68,16 @@ host（負責執行 worker 的環境）必須保護政策、任務與收據、�
 
 圖、政策、任務或受保護執行程式的內容或檔案權限改變，舊收據失效。實作中的正常 scope 內改動不會讓同一個 active lease 每改一行就重問；關卡收據只代表**開工當下**來源，不能冒稱施工後品質仍通過。重開下一段工作前須對當前來源重新 attest。
 
+## #109 v2 失敗修復入口
+
+來源 repo 的 `docs/task-runner.md` 與 `docs/task-runner/example-v2.json` 定義完整閉環。這是操作者明示選用的 v2 契約；既有 v1 `check`／`run` 仍要求所需政策關卡全過。runner 不代表核准人，也不自行安裝 hook 或修改 host 權限。
+
+v2 registered task 要把 `acceptance`、`artifacts`、`workflow` 與 plan 寫成同一內容。`workflow` 固定三個依序的 guard／clean／harden 檢查和一個 verify 驗收，各有 preflight 與 command argv；`repairs` 明列可修復的失敗名稱、精確命令與最多次數。命令使用已受保護的執行檔；外部適配腳本列入 `trusted_files`。工具回報須有相符的四態／退出碼，實際檢查的檔案證據會被封存；verify 還須逐項對應 `acceptance`。
+
+操作者在看過圖、scope、命令與次數後，以 `approve-repairs <控制參數> --by <核准人>` 建立一次預授權。runner 在每輪施工後呼叫 `assess --round N`；只在當前來源有可修復的實測「失敗」時，controller 才能依序呼叫 `prepare-repair --round N`、`check-repair --round N`、`run-repair --round N -- <已登記精確命令>`。修復名額在 worker 啟動前標成已使用；中斷或結果不明時不能重播。失敗收據、修復結果與新驗收收據各自保留，修復不把一般 `check` 的紅燈改綠。
+
+`preflight` 失敗、工具未執行／阻塞、輸出格式不符、驗收缺逐項檔案證據、source 漂移、保護不足、超過次數或授權版本改動都停止。人審七類風險、scope、抽樣拒絕、host 寫入保護與 active lease 在修復入口仍生效。這個預授權只涵蓋具體契約和次數，不是授權模型自行修改命令或規則。
+
 自動等級輸出含核准依據與 `sampling: pending`。操作者抽樣後用 `review <控制參數> --by <審查人> --decision accepted` 或 `rejected` 登錄當前來源的結果；拒絕會阻止該來源再次開工。這個腳本不自行選樣或替人審查。
 
 ## hook 與中斷處理
@@ -93,3 +103,7 @@ Codex 使用正式 permissions profile 並正常審查 hook 信任；Claude 使�
 - 一般使用者設定可關閉 hook 的環境，不能宣稱不可關閉；需受管設定才能作該保證。host timeout／程序崩潰可能有自己的預設處理，不能把「腳本會 exit 2」推成所有 host 錯誤都會擋下。
 - 精確登記的 shell 程式仍能做很多事；不解析完整 shell，也不把命令清單當成細粒度 filesystem 強制。host 必須限制寫入，scope 偏離另在每次檢查與工作結束擋下。服務、資料庫、外部通知等副作用要另外在任務與 host 權限內處理。
 - 命令 timeout 不保證作業系統已終止所有後代程序；host 必須管理程序生命週期，中斷後仍依 #82 核對。單次命令的 timeout 不是整批工作的 token／成本預算。完整 runner、認證服務、排程與容量保證留給其他工作，不在這裡暗中建立。
+
+## runner 完成後的交付包
+
+任務 `completed` 後，可用 [交付包](../assets/delivery_pack.py) 在本地產出 `pr-body.md` 與 `delivery.json`（輸入是 runner 印出的 JSON、runner plan 與最新 assessment）。只寫檔，不 `git push`、不開 PR、不合併；票只用一般引用，本文不含關票關鍵字。任務不是 `completed`（失敗、`needs_review`、`paused`、`waiting_repair`）時只產出標示「未完成」的 `delivery-status.md`，不產出 PR 本文。之後 head 又有新 commit，用 `check` 子命令會標「過期」。
