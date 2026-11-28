@@ -35,7 +35,8 @@ def parse_elements(data):
         for mutant in entry["mutants"]:
             line = mutant.get("location", {}).get("start", {}).get("line")
             mutants.append({"id": f"{path}:{mutant['id']}", "status": canonical(mutant["status"]),
-                            "file": path, "line": line})
+                            "file": path, "line": line, "mutator": mutant.get("mutatorName"),
+                            "replacement": mutant.get("replacement")})
     return mutants
 
 
@@ -84,11 +85,25 @@ def load_ignores(path):
     return {entry["id"]: entry["reason"] for entry in entries}
 
 
-def apply_ignores(mutants, ignores):
-    """Ignore only undetected mutants; an id that matches nothing is stale and fails the gate."""
+def load_fingerprints(path):
+    """What an entry says its mutant is (`mutator`, `replacement`); ids shift when the source is edited."""
+    entries = json.loads(path.read_text(encoding="utf-8"))["mutants"]
+    return {entry["id"]: {key: entry[key] for key in ("mutator", "replacement") if key in entry}
+            for entry in entries}
+
+
+def same_mutant(mutant, declared):
+    """Only fields both sides state are compared; `line` is not, because edits move it."""
+    return all(mutant.get(key) in (None, value) for key, value in declared.items())
+
+
+def apply_ignores(mutants, ignores, fingerprints=None):
+    """Ignore only undetected mutants; an id that matches nothing, or names a different mutant, is stale."""
+    fingerprints = fingerprints or {}
     used, kept = set(), []
     for mutant in mutants:
-        if mutant["id"] in ignores and mutant["status"] in UNDETECTED:
+        if (mutant["id"] in ignores and mutant["status"] in UNDETECTED
+                and same_mutant(mutant, fingerprints.get(mutant["id"], {}))):
             used.add(mutant["id"])
         else:
             kept.append(mutant)
@@ -101,20 +116,28 @@ def score_of(counts):
     return round(100.0 * detected / valid, 2) if valid else None
 
 
-def blockers(counts, stale, score):
+def timeout_ratio_of(counts):
+    valid = counts["killed"] + counts["timeout"] + counts["survived"] + counts["no_coverage"]
+    return round(counts["timeout"] / valid, 4) if valid else None
+
+
+def blockers(counts, stale, score, max_timeout_ratio=None):
     """A score of None means nothing was measured, which is a failure rather than a clean run."""
     found = [f"{counts[name]} {name}" for name in UNDETECTED if counts[name]]
     found += [f"{counts['pending']} pending"] if counts["pending"] else []
     found += ["no measured mutants"] if score is None else []
+    ratio = timeout_ratio_of(counts)
+    if max_timeout_ratio is not None and ratio is not None and ratio > max_timeout_ratio:
+        found.append(f"timeout ratio {ratio} exceeds {max_timeout_ratio}")
     return found + ([f"stale ignore ids: {stale}"] if stale else [])
 
 
-def report_for(counts, ignored_count, stale, coverage, source):
+def report_for(counts, ignored_count, stale, coverage, source, max_timeout_ratio=None):
     score = score_of(counts)
     gap = round(coverage - score, 2) if coverage is not None and score is not None else None
-    problems = blockers(counts, stale, score)
+    problems = blockers(counts, stale, score, max_timeout_ratio)
     return {"gate": "mutation", "source": source, "counts": counts, "ignored_by_policy": ignored_count,
-            "stale_ignores": stale, "mutation_score": score, "coverage_percent": coverage,
+            "stale_ignores": stale, "timeout_ratio": timeout_ratio_of(counts), "mutation_score": score, "coverage_percent": coverage,
             "oracle_gap": gap, "blockers": problems, "passed": not problems}
 
 
@@ -123,6 +146,8 @@ def render(result):
     lines = [f"gate=mutation source={result['source']} score={result['mutation_score']} "
              f"ignored_by_policy={result['ignored_by_policy']} counts={counts}",
              f"  oracle_gap={result['oracle_gap']} (coverage={result['coverage_percent']}; 僅報告，不判定)"]
+    if counts["timeout"]:
+        lines.append(f"  timeout_ratio={result['timeout_ratio']} (逾時算偵測到；比例高時先排除環境負載再信分數)")
     lines += [f"  blocker: {item}" for item in result["blockers"]]
     lines.append("PASS" if result["passed"] else "FAIL 存活或未覆蓋突變必須逐一補測試或列入具理由的 ignore")
     return "\n".join(lines)
@@ -135,7 +160,7 @@ def merge_totals(counts, path):
     return counts
 
 
-def read_report(path, fmt, ignores):
+def read_report(path, fmt, ignores, fingerprints=None):
     """Summary formats carry no mutant ids, so they cannot support an ignore list."""
     if fmt == "mutmut-stats":
         if ignores:
@@ -143,12 +168,13 @@ def read_report(path, fmt, ignores):
         return parse_mutmut_stats(json.loads(path.read_text(encoding="utf-8"))), 0, []
     text = path.read_text(encoding="utf-8")
     mutants = parse_elements(json.loads(text)) if fmt == "elements" else parse_mutmut_results(text)
-    kept, stale = apply_ignores(mutants, ignores)
+    kept, stale = apply_ignores(mutants, ignores, fingerprints)
     return counts_from(kept), len(mutants) - len(kept), stale
 
 
 def counts_for(args):
-    counts, ignored, stale = read_report(args.report, args.format, load_ignores(args.ignore) if args.ignore else {})
+    counts, ignored, stale = read_report(args.report, args.format, load_ignores(args.ignore) if args.ignore else {},
+                                         load_fingerprints(args.ignore) if args.ignore else {})
     return (merge_totals(counts, args.totals) if args.totals else counts), ignored, stale
 
 
@@ -159,11 +185,12 @@ def main(argv=None):
     parser.add_argument("--ignore", type=Path, help="JSON: {\"mutants\": [{\"id\": ..., \"reason\": ...}]}")
     parser.add_argument("--totals", type=Path, help="mutmut-stats JSON supplying the detected counts")
     parser.add_argument("--coverage-percent", type=float, help="Same scope as the mutation run")
+    parser.add_argument("--max-timeout-ratio", type=float, help="Fail when timeouts exceed this share (0-1); default off")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         counts, ignored, stale = counts_for(args)
-        result = report_for(counts, ignored, stale, args.coverage_percent, str(args.report))
+        result = report_for(counts, ignored, stale, args.coverage_percent, str(args.report), args.max_timeout_ratio)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
