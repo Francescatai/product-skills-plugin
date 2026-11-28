@@ -1,6 +1,6 @@
 {
   "name": "product-skills",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "description": "產品開發七支 skill：explore、change、implement、guard、clean、harden、verify",
   "author": {
     "name": "Francescatai"
