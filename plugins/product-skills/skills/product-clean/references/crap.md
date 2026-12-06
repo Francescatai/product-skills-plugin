@@ -65,6 +65,15 @@ python3 assets/crap.py --coverage coverage/lcov.info --coverage-format lcov \
 
 `python-ast` 不接受 `--complexity`，另外兩種一定要 `--complexity`；配錯時腳本以使用錯誤結束。本關卡不自己寫各語言的語法分析器，缺的語言靠轉成 `functions` 的形狀接進來。
 
+TypeScript 與 JavaScript 有一支可選的轉接器 [ts_complexity.py](../assets/ts_complexity.py)：用 tree-sitter 算每個函式的複雜度，輸出 `functions` 格式，所以不必另外裝 lizard。它需要第三方套件 `tree-sitter` 與 `tree-sitter-language-pack`（文法第一次使用時可能要連網下載），在拋棄式環境安裝，不裝進專案；沒有裝或沒有任何函式被量到時它退出 3 並寫明原因，不是通過。計分規則照 crapper 的 TypeScript 規則（`??` 與 `?.` 各算一個決策點；頂層函式、類別方法、頂層 `const f = () => …` 各為一項；寫在函式裡的回呼與事件處理併入外層，所以內聯處理器很多的 React 元件會當成一個大函式計分）。語法有錯的檔案跳過並列出，crap.py 會把它們列為「沒有複雜度條目」。
+
+**口徑要一致。** 專案已有自己的 TypeScript 複雜度工具時，優先用它，不要拿兩份分數互比：口徑不同分數就不同。最大的差異是巢狀函式。這支轉接器把它併入外層，專案自己的工具常把它記在巢狀函式自己頭上；同一份 travel-easy 前端，這支轉接器有 160 個函式的複雜度超過 6，而專案自己的 `crap.mjs`（用 TypeScript 編譯器、巢狀函式各自計分）在它的 check.sh 一直回報通過（我沒有重跑）。`crap.py` 的輸出會寫出 `complexity_caliber`，換工具或換口徑時要重新建立基準，不拿舊分數比。
+
+```
+python3 ts_complexity.py frontend/src --root . > complexity.json
+python3 crap.py --coverage lcov.info --coverage-format lcov --complexity complexity.json --complexity-format functions --root .
+```
+
 覆蓋率與複雜度是兩份分開的報表，路徑寫法與行號都必須對得起來，否則函式對不到覆蓋率。腳本會把落在 `--root` 之內的絕對路徑轉成相對路徑，`./src/a.ts` 也正規化成 `src/a.ts`；其餘差異要自己弭平。**對不起來的三種情況都讓關卡失敗並逐項列出**，因為量不到不等於通過：
 
 | 輸出 | 意思 | 處理 |
