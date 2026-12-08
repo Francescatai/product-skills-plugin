@@ -46,7 +46,7 @@
 
 **送出前檢查。** 把要使用者決定的題目寫成草稿，送出前用 [question_check.py](../assets/question_check.py) 檢查：決定要排在證據、已知限制之前；要有 A／B 動作選項，或寫明回「好」就採用建議；要有建議；不用「要不要……？」；決定文字裡的程式碼、票號、commit、檔案路徑與內部詞（接線、雜湊、盲測、指紋…）要用括號說白話，或不要出現。專案有自己的詞可用 `--glossary` 加。有問題就改草稿，不是把警告貼給使用者。
 
-互動式提問工具可以用本機 hook 自動檢查（不依賴雲端 CI）：`PreToolUse` 的 `matcher` 設 `AskUserQuestion`，`command` 設 `python3 -I <路徑>/question_check.py --hook`；有違規時退出 2，原因列在 stderr，讓代理改完再問。hook 只檢查是非句與內部詞，結構檢查要對草稿跑。這是範例，不是安裝授權；不判斷白話說明寫得好不好，只檢查有沒有。
+互動式提問工具可以用本機 hook 自動檢查（不依賴雲端 CI）：`PreToolUse` 的 `matcher` 設 `AskUserQuestion`，`command` 設 `python3 -I <路徑>/question_check.py --hook`；有違規時退出 2，原因列在 stderr，讓代理改完再問。hook 只檢查是非句與內部詞，結構檢查要對草稿跑。這是範例，不是安裝授權；不判斷白話說明寫得好不好，只檢查有沒有。Claude Project 的雲端執行緒不執行 repo 的 hook，在那裡改成送出前自己對草稿跑檢查。
 
 ## 四、建議答案清單與事後攤開
 

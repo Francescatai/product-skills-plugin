@@ -2,11 +2,16 @@
 """Check a diff for comment and document clutter: ticket numbers in comments, commented-out code, bare suppressions, stray new documents.
 
 Python 3.9 syntax; standard library only; never runs git and never the network. Reads a unified diff on stdin or from a file.
-  git diff -U0 origin/main | diff_hygiene_check.py [DIFF_FILE] [--layout docs-layout.json] [--ticket-refs any|leading] [--include-tests] [--allow REGEX ...]
+  git diff -U0 origin/main | diff_hygiene_check.py [DIFF_FILE] [--layout docs-layout.json] [--ticket-refs any|leading] [--spec-ids] [--list-comments] [--include-tests] [--allow REGEX ...]
 Only ADDED lines in code files are judged, so old clutter is left alone. Test files are skipped unless --include-tests.
   ticket ref   a comment-only line with #123 and no URL: the number belongs in the commit or PR, not the code.
+               The default `any` flags every one: use it when the rule bans numbers anywhere in a comment.
                `--ticket-refs leading` flags only a comment that STARTS with a ticket or spec id (#123, AUTH-01), for
-               projects whose rule is "ticket numbers go at the end of the line"; the default `any` flags every one
+               projects whose rule allows an id at the end of the line; well-known standards (UTF-8, ISO-8601, SHA-256) are not ids
+  spec id      opt in with `--spec-ids`: a spec or design id anywhere in a comment (AUTH-01, AC-TRIP-001-4) or a design-version
+               reference (原型 v17, 提案 105 版). A project decides whether its rule bans these; `any` alone never flags them
+  listing      opt in with `--list-comments`: also print every added comment line and the count, so a reviewer can check each one
+               against the project's whitelist. It judges nothing and does not change the exit code
   dead code    a comment-only line that starts like code (return, const, import, def...) and ends like code (; { } ) , :)
   suppression  eslint-disable, @ts-ignore, @ts-expect-error, noqa, type: ignore, biome-ignore, v8 ignore, pragma: no cover,
                nosec on any added line without a reason: write ` -- <reason>` (biome-ignore: `: <reason>`)
@@ -29,7 +34,11 @@ TEST_DIRS = {"test", "tests", "spec", "specs", "__tests__", "e2e"}
 TEST_NAME = re.compile(r"(?:^test_|_test\.|\.test\.|\.spec\.)")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 TICKET = re.compile(r"#\d{2,}")
-LEADING_ID = re.compile(r"^\(?(?:#\d{2,}|[A-Z][A-Z0-9]+-\d+[A-Z]?\b)")
+STANDARDS = "UTF|ISO|SHA|MD|RFC|AES|RSA|TLS|IPV|CVE|WCAG|IEEE|ANSI|HTTP|PR"
+SPEC_ID = r"(?!(?:%s)-)[A-Z]{2}[A-Z0-9]*-\d+[A-Z]?\b" % STANDARDS
+LEADING_ID = re.compile(r"^\(?(?:#\d{2,}|%s)" % SPEC_ID)
+ANY_SPEC_ID = re.compile(r"\b" + SPEC_ID)
+DESIGN_REF = re.compile(r"(?:原型|提案)\s*(?:v\d+|\d+\s*版)")
 URL = re.compile(r"https?://")
 KEPT = re.compile(r"^\s*shortcut:|SPDX-License|Copyright|License", re.I)
 CODE_START = re.compile(r"^(?:(?:return|const|let|var|function|import|export|def|class|print|await|elif)\b|if \(|for \(|while \(|else:)")
@@ -114,7 +123,8 @@ def comment_body(text, suffix):
 
 
 TICKET_MESSAGE = {"any": "ticket number in a comment; delete it (the commit and PR carry it), keep only the explanation",
-                  "leading": "comment starts with a ticket or spec id; say the reason first and put the number at the end of the line"}
+                  "leading": "comment starts with a ticket or spec id; say the reason first, and delete the number unless your project allows an id at the end of the line"}
+SPEC_MESSAGE = "spec id or design-version reference in a comment; delete it (the PR or change record carries it), keep only the explanation"
 
 
 def suppression_problems(text):
@@ -128,16 +138,22 @@ def ticket_problems(body, ticket_refs):
     return [TICKET_MESSAGE[ticket_refs]] if pattern.search(body) and not URL.search(body) else []
 
 
+def spec_id_problems(body):
+    found = (ANY_SPEC_ID.search(body) or DESIGN_REF.search(body)) and not URL.search(body)
+    return [SPEC_MESSAGE] if found else []
+
+
 def dead_code_problems(body):
     return ["commented-out code; delete it (git keeps the history)"] if CODE_START.match(body) and CODE_END.search(body) else []
 
 
-def line_problems(text, suffix, ticket_refs="any"):
+def line_problems(text, suffix, ticket_refs="any", spec_ids=False):
     body = comment_body(text, suffix)
     found = suppression_problems(text)
     if body is None or KEPT.search(body):
         return found
-    return found + ticket_problems(body, ticket_refs) + dead_code_problems(body)
+    ticket = ticket_problems(body, ticket_refs)
+    return found + ticket + ([] if ticket or not spec_ids else spec_id_problems(body)) + dead_code_problems(body)
 
 
 def layout_problems(new_files, layout):
@@ -152,17 +168,28 @@ def judged(path, include_tests):
     return PurePosixPath(path).suffix in HASH_STYLE | SLASH_STYLE and (include_tests or not is_test(path))
 
 
-def file_line_problems(path, number, text, allow, ticket_refs):
+def file_line_problems(path, number, text, allow, ticket_refs, spec_ids=False):
     if any(rule.search(text) for rule in allow):
         return []
-    return ["%s:%d: %s" % (path, number, p) for p in line_problems(text, PurePosixPath(path).suffix, ticket_refs)]
+    return ["%s:%d: %s" % (path, number, p) for p in line_problems(text, PurePosixPath(path).suffix, ticket_refs, spec_ids)]
 
 
-def problems(diff, layout=None, include_tests=False, allow=(), ticket_refs="any"):
+def problems(diff, layout=None, include_tests=False, allow=(), ticket_refs="any", spec_ids=False):
     lines, new_files = parse(diff)
     found = [m for path, number, text in lines if judged(path, include_tests)
-             for m in file_line_problems(path, number, text, allow, ticket_refs)]
+             for m in file_line_problems(path, number, text, allow, ticket_refs, spec_ids)]
     return found + (layout_problems(new_files, layout) if layout else [])
+
+
+def is_listed(path, text, include_tests):
+    body = comment_body(text, PurePosixPath(path).suffix)
+    return judged(path, include_tests) and bool(body) and not KEPT.search(body)
+
+
+def added_comments(diff, include_tests=False):
+    """Every added comment line as "path:number: text", except kept ones (shortcut, license)."""
+    return ["%s:%d: %s" % (path, number, text.strip()) for path, number, text in parse(diff)[0]
+            if is_listed(path, text, include_tests)]
 
 
 def build_parser():
@@ -171,6 +198,8 @@ def build_parser():
     parser.add_argument("--layout")
     parser.add_argument("--include-tests", action="store_true")
     parser.add_argument("--ticket-refs", choices=("any", "leading"), default="any")
+    parser.add_argument("--spec-ids", action="store_true")
+    parser.add_argument("--list-comments", action="store_true")
     parser.add_argument("--allow", action="append", default=[])
     return parser
 
@@ -188,10 +217,14 @@ def main(argv, stdin=None):
     except (OSError, UnicodeDecodeError, ValueError, re.error) as error:
         print("unreadable input: %s" % error)
         return 1
-    found = problems(diff, layout, args.include_tests, allow, args.ticket_refs)
+    found = problems(diff, layout, args.include_tests, allow, args.ticket_refs, args.spec_ids)
     for line in found:
         print("violation: " + line)
     print("%d violations" % len(found))
+    if args.list_comments:
+        listing = added_comments(diff, args.include_tests)
+        print("\n".join("comment: " + line for line in listing))
+        print("%d added comment lines" % len(listing))
     return 2 if found else 0
 
 
