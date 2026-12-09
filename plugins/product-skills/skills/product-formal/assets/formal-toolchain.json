@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "note": "plan 與 build 讀這份清單。版本與雜湊要和 formal.dockerfile 一致。大小是發行頁的檔案大小與建置後量到的映像大小，實際以 docker images 為準。",
+  "targets": {
+    "tla": {
+      "image": "product-formal-tla:tla1.8.0",
+      "approx_total_mb": 350,
+      "downloads": [
+        {"name": "tla2tools.jar（TLC 模型檢查器，TLA+ v1.8.0）", "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar", "sha256": "28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b", "size_bytes": 4515616},
+        {"name": "基底映像 eclipse-temurin:21-jre（Ubuntu 加 Java 執行環境，約 340 MB；標籤，不固定到摘要）", "url": "docker.io/library/eclipse-temurin:21-jre", "sha256": null, "size_bytes": 340000000},
+        {"name": "系統套件 curl、ca-certificates（建置時安裝，curl 隨後移除；由 apt 驗證簽章）", "url": "apt 套件庫", "sha256": null, "size_bytes": null}
+      ]
+    },
+    "lean": {
+      "image": "product-formal-lean:lean4.36.0",
+      "approx_total_mb": 3400,
+      "downloads": [
+        {"arch": "arm64", "name": "Lean 4.36.0 工具鏈（linux_aarch64，arm64 用）", "url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux_aarch64.tar.zst", "sha256": "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726", "size_bytes": 609060873},
+        {"arch": "amd64", "name": "Lean 4.36.0 工具鏈（linux，amd64 用）", "url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst", "sha256": "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb", "size_bytes": 607649028},
+        {"name": "基底映像 debian:bookworm-slim（標籤，不固定到摘要）", "url": "docker.io/library/debian:bookworm-slim", "sha256": null, "size_bytes": 75000000},
+        {"name": "系統套件 curl、ca-certificates、zstd（建置時安裝，之後移除）", "url": "apt 套件庫", "sha256": null, "size_bytes": null}
+      ]
+    }
+  }
+}
